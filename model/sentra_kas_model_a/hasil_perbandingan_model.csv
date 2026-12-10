@@ -1,0 +1,7 @@
+Model,MAE,RMSE,WAPE (%),Bias (%),Selisih WAPE vs MA7 (poin)
+CatBoost,14.65,46.39,93.85,8.95,-14.91
+LightGBM Poisson + kalibrasi (FINAL),15.09,47.78,96.67,7.02,-12.08
+XGBoost,16.83,76.59,107.84,37.44,-0.92
+MA7 (pembanding),16.98,50.38,108.75,12.13,0.0
+Poisson on Ratio,19.38,60.16,124.19,67.08,15.43
+LightGBM (baseline),22.83,40.58,146.24,86.08,37.49

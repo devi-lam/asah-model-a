@@ -1,0 +1,23 @@
+{
+  "request_id": "0193b0c4-7e1f-7a3c-9a51-2f6f1d2b8e10",
+  "as_of_date": "2026-09-28",
+  "timezone": "Asia/Makassar",
+  "horizon_days": 7,
+  "target": "quantity",
+  "series": [
+    {
+      "product_id": "0024a287-589f-5a97-97a7-8723034c5495",
+      "category": "Barang",
+      "demand_group": "sedang",
+      "first_sale_date": "2025-10-29",
+      "history": [0, 3, 0, 0, 5, 2, 0, 0, 4, 0, 0, 0, 6, 0]
+    },
+    {
+      "product_id": "f778454b-1f37-538f-a873-1329db3f8db6",
+      "category": "Barang",
+      "demand_group": "jarang",
+      "first_sale_date": "2026-09-20",
+      "history": [0, 0, 1, 0, 0, 0, 0, 0, 2]
+    }
+  ]
+}

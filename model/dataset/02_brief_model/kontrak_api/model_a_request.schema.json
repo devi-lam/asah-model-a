@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Sentra-Kas Model A - request POST /v1/forecast",
+  "type": "object",
+  "required": ["request_id", "as_of_date", "horizon_days", "series"],
+  "additionalProperties": false,
+  "properties": {
+    "request_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "as_of_date": { "type": "string", "format": "date", "description": "Hari terakhir histori, WITA" },
+    "timezone": { "const": "Asia/Makassar" },
+    "horizon_days": { "enum": [7, 14] },
+    "target": { "const": "quantity" },
+    "series": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 500,
+      "items": {
+        "type": "object",
+        "required": ["product_id", "history"],
+        "additionalProperties": false,
+        "properties": {
+          "product_id": { "type": "string", "format": "uuid" },
+          "category": { "type": ["string", "null"] },
+          "demand_group": { "enum": ["laris", "sedang", "jarang", null] },
+          "first_sale_date": { "type": ["string", "null"], "format": "date" },
+          "history": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 90,
+            "description": "Qty bersih harian, kalender lengkap, kronologis, berakhir di as_of_date",
+            "items": { "type": "number", "minimum": 0, "multipleOf": 0.01 }
+          }
+        }
+      }
+    }
+  }
+}

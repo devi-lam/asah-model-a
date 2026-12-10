@@ -1,0 +1,222 @@
+# Sentra-Kas — Model A: Prediksi Permintaan Produk 7 Hari ke Depan
+
+## 1. Permasalahan yang Diselesaikan
+
+Pemilik toko/UMKM yang memakai Sentra-Kas mencatat penjualan harian per produk, tetapi keputusan **berapa stok yang harus disiapkan minggu depan** biasanya diambil dengan perkiraan kasar. Akibatnya terjadi dua masalah:
+
+- **Kekurangan stok** pada produk laris, sehingga penjualan hilang.
+- **Kelebihan stok** pada produk yang sedang sepi, sehingga modal tertahan dan barang berisiko tidak laku.
+
+Model A menjawab pertanyaan: **"Berapa total unit yang akan terjual untuk tiap produk dalam 7 hari ke depan?"**
+
+Keluaran model untuk setiap produk:
+
+- Prediksi total 7 hari (`point`) dan prediksi per hari (`daily`).
+- Rentang kepastian 80% (`lower`–`upper`) agar pemilik toko tahu seberapa pasti prediksinya.
+- Metode yang dipakai (`model` atau `ma7_fallback`) dan peringatan (`INSUFFICIENT_HISTORY`, `CLIPPED`).
+- **Rekomendasi stok berbahasa Indonesia** (fitur GenAI, lihat bagian 6) agar hasil angka mudah dipahami non-teknis.
+
+Ukuran keberhasilan: **WAPE** lebih rendah dan **bias%** lebih kecil dibanding pembanding sederhana **MA7** (penjualan 7 hari terakhir dipakai sebagai prediksi 7 hari berikutnya).
+
+## 2. Data
+
+| Item | Keterangan |
+|---|---|
+| Sumber | Paket data `sentra-kas_paket_model_v1` yang disediakan **tim Data Science** (deret harian produk, katalog produk, split train/valid/test, `backtest_spec.json`, `evaluate.py`) |
+| Granularitas | Satu baris per (`as_of_date`, produk) |
+| Target | `y_qty_next7` = total qty 7 hari setelah `as_of_date` |
+| Kelompok produk | `demand_group`: laris / sedang / jarang; kategori Barang / Jasa |
+| Data eksternal | Tidak ada (murni dari histori penjualan paket data Sentra-Kas) |
+
+## 3. Preprocessing
+
+Dilakukan identik saat pelatihan dan inferensi (satu modul `sentra_features.py`, sehingga tidak ada *training-serving skew*):
+
+1. **Pembersihan**: baris dengan target NaN dibuang; qty harian bersih dengan kalender lengkap (hari tanpa penjualan = 0).
+2. **Jendela history**: hanya maksimal 90 hari qty sampai `as_of_date` (tanpa kebocoran data masa depan).
+3. **Rekayasa fitur (14 fitur)**: volume 7/14/28/56 hari, penjualan mingguan tertinggi 8 minggu, jumlah hari terjual, hari sejak penjualan terakhir, tren 7 vs 28 hari, TSB (Teunter-Syntetos-Babai) untuk permintaan sporadis, penanda jasa, umur produk. Fitur yang tidak bisa dihitung dari history di request produksi (`store_*`, `harga_terakhir`, `trx_count_28d`, `wk_std_8w`) dibuang.
+4. **Normalisasi skala**: fitur volume dibagi `s = qty_28d/4 + 1`; model memprediksi `y/s` dengan loss Poisson lalu dikembalikan ke unit.
+5. **Data langka**: produk baru atau jarang terjual (`fallback_ma7`) memakai MA7 dan rentang resmi brief.
+6. **Kalibrasi bias** per kelompok (out-of-sample) dan penjaga terhadap MA7.
+7. **Validasi input API**: history 1–90 angka ≥ 0 tanpa null/NaN, format tanggal valid.
+
+## 4. Model dan Perbandingan
+
+Model dibandingkan pada **baris validation yang sama** dengan **metrik yang sama** (MAE, RMSE, WAPE, bias%). Pembanding: MA7.
+
+Hasil perbandingan dari [`hasil_perbandingan_model.md`](hasil_perbandingan_model.md):
+
+| Model | MAE | RMSE | WAPE (%) | Bias (%) | Selisih WAPE vs MA7 (poin) |
+|:---|---:|---:|---:|---:|---:|
+| CatBoost | 14.65 | 46.39 | 93.85 | 8.95 | -14.91 |
+| **LightGBM Poisson + kalibrasi (FINAL)** | **15.09** | **47.78** | **96.67** | **7.02** | **-12.08** |
+| XGBoost | 16.83 | 76.59 | 107.84 | 37.44 | -0.92 |
+| MA7 (pembanding) | 16.98 | 50.38 | 108.75 | 12.13 | 0 |
+| Poisson on Ratio | 19.60 | 60.76 | 125.55 | 69.09 | 16.80 |
+| LightGBM (baseline) | 22.83 | 40.58 | 146.24 | 86.08 | 37.49 |
+
+Model yang dibandingkan:
+
+| Model | Konfigurasi |
+|---|---|
+| MA7 | Prediksi = `qty_7d` (pembanding tanpa pelatihan) |
+| LightGBM (baseline) | 100 pohon, learning rate 0.05, target mentah |
+| XGBoost | 100 pohon, learning rate 0.05, target mentah |
+| CatBoost | 150 iterasi, learning rate 0.05, target mentah |
+| Poisson on Ratio | `HistGradientBoostingRegressor` loss Poisson pada target `y/s` |
+| **LightGBM Poisson + kalibrasi (final)** | LightGBM objective Poisson pada `y/s`, bobot eksposur × recency, kalibrasi bias per kelompok, rentang 80% per kelompok, fallback MA7 |
+
+### Alasan pemilihan model final
+
+| Metrik (valid) | Model final | MA7 |
+|---|---|---|
+| WAPE | 96,67% | 108,75% (perbaikan +11,1%) |
+| Bias | +7,02% | +12,13% |
+
+1. **Skala-bebas dan cocok dengan data cacah.** Permintaan produk berupa hitungan dengan banyak nilai kecil dan nol. Loss Poisson pada target `y/s` lebih sesuai dibanding regresi kuadrat pada target mentah, yang cenderung terdominasi produk laris (terlihat pada RMSE XGBoost/LightGBM baseline yang besar).
+2. **Bias lebih rendah daripada CatBoost dan MA7.** Meskipun WAPE mentah CatBoost sedikit lebih rendah (93,85% vs 96,67%), model final terkalibrasi memiliki bias lebih rendah (+7,02% vs +8,95%), ukuran dependensi lebih ringan, dan menghasilkan rentang 80% per kelompok.
+3. **Aman untuk produksi.** Model hanya dipakai pada kelompok yang terbukti lebih baik dari MA7; selain itu API memakai MA7 dan rentang resmi, sehingga tidak pernah lebih buruk dari pembanding pada kelompok tersebut.
+4. **Memberi ketidakpastian.** Rentang 80% per produk, yang tidak dihasilkan model baseline.
+5. **Ringan.** Bundle < 200 KB, waktu inferensi 1.275 produk ≈ 0,02 detik.
+
+## 5. REST API (serving untuk Back-end)
+
+Dibangun dengan **FastAPI**. Dokumentasi interaktif tersedia di `/docs`.
+Kontrak JSON Schema resmi: [`data/handoff/02_brief_model/kontrak_api/`](../../data/handoff/02_brief_model/kontrak_api/).
+
+| Method | Path | Auth | Fungsi |
+|---|---|---|---|
+| GET | `/health` | Publik | Status server dan `model_tag` |
+| POST | `/v1/forecast` | `X-API-Key`* | Kontrak API resmi: prediksi total 7 hari + rentang 80% |
+| POST | `/predict/model_a` (alias `/predict`) | `X-API-Key`* | Alias kompatibilitas mundur untuk `/v1/forecast` |
+| POST | `/insight/model_a` | `X-API-Key`* | Prediksi + rekomendasi stok berbahasa Indonesia (GenAI) |
+
+*\*Autentikasi aktif otomatis bila environment variable `MODEL_A_API_KEY` diatur (wajib di produksi / Hugging Face Spaces).*
+
+**Contoh request** (`POST /v1/forecast`):
+
+```json
+{
+  "request_id": "req-001",
+  "as_of_date": "2026-10-05",
+  "timezone": "Asia/Makassar",
+  "horizon_days": 7,
+  "target": "quantity",
+  "series": [
+    {
+      "product_id": "abc-123",
+      "product_name": "Beras 5kg",
+      "history": [0, 2, 1, 0, 3, 0, 1],
+      "first_sale_date": "2025-11-01",
+      "category": "Barang",
+      "demand_group": "sedang"
+    }
+  ]
+}
+```
+
+- `history`: 1–90 angka qty harian, urut kronologis, berakhir di `as_of_date` (angka ≥ 0, tanpa null).
+- `product_name` (opsional): hanya dipakai untuk teks rekomendasi.
+- `/insight/model_a` menerima field tambahan opsional `store_name`.
+
+**Contoh respons** (ringkas):
+
+```json
+{
+  "request_id": "req-001",
+  "model_tag": "lgbm-poisson-v1-YYYYMMDD",
+  "as_of_date": "2026-10-05",
+  "horizon_days": 7,
+  "interval_level": 0.8,
+  "generated_at": "2026-10-05T12:00:00+00:00",
+  "predictions": [
+    {
+      "product_id": "abc-123",
+      "total": {"point": 10.71, "lower": 0.0, "upper": 28.13},
+      "daily": [{"date": "2026-10-06", "point": 1.53, "lower": 0.0, "upper": 4.01}],
+      "method": "model",
+      "warnings": []
+    }
+  ],
+  "errors": []
+}
+```
+
+Respons `/insight/model_a` menambahkan `insight` (teks), `insight_source` (`llm` atau `template`), `insight_model`, dan `insight_note`.
+
+**Kode error**: `401` (`X-API-Key` salah/hilang saat `MODEL_A_API_KEY` aktif), `422` (input tidak valid), `503` (model belum termuat). Produk dengan history tidak valid dilaporkan di array `errors` dalam format kontrak `{"product_id": "...", "code": "INVALID_HISTORY", "message": "..."}` tanpa menggagalkan seluruh request.
+
+**Integrasi Back-end**: Back-end (Supabase Edge Function) memanggil endpoint ini *server-to-server* dengan header `X-API-Key`, bukan langsung dari browser tablet.
+
+### Menjalankan secara lokal
+
+```bash
+cd model/sentra_kas_model_a
+pip install -r requirements.txt
+export MODEL_A_API_KEY=$(openssl rand -hex 24)  # opsional saat dev lokal, WAJIB di produksi
+export GEMINI_API_KEY=""                        # opsional; kosong -> fallback ringkasan template
+uvicorn main:app --host 0.0.0.0 --port 7860
+```
+
+### Deployment online
+
+Gunakan `Dockerfile` yang disertakan (non-root user UID 1000, port 7860), misalnya di **Hugging Face Spaces (SDK Docker)**. Tambahkan frontmatter berikut di bagian atas `README.md` repo Space:
+
+```yaml
+---
+title: Sentra Kas Model A
+sdk: docker
+app_port: 7860
+---
+```
+
+Atur **`MODEL_A_API_KEY`** dan **`GEMINI_API_KEY`** di *Settings → Variables and secrets* sebagai Secret (jangan pernah ditulis di kode atau repo).
+
+## 6. Fitur Generatif AI
+
+**Asisten rekomendasi stok**: hasil prediksi (angka, rentang, peringatan) dikirim ke **Google Gemini API** (model proprietary) yang menuliskan rekomendasi singkat berbahasa Indonesia untuk pemilik toko.
+
+Pengamanan:
+
+- Model hanya boleh memakai angka yang diberikan (tidak mengarang angka).
+- Nama toko dan nama produk dibungkus `<data>...</data>` dan diperlakukan sebagai data (mitigasi *prompt injection*).
+- Prompt dibatasi 20 produk dengan prediksi terbesar; bila `predictions` kosong, panggilan Gemini langsung dilewati.
+- Kunci API lewat environment variable `GEMINI_API_KEY`, tidak disimpan di repo.
+- Jika kunci tidak ada atau API gagal/timeout, endpoint tetap menjawab dengan ringkasan template (`insight_source: "template"`).
+
+Kode: `genai_insight.py`; endpoint: `POST /insight/model_a`. Model dapat diganti lewat `GEMINI_MODEL` (default `gemini-3.5-flash-lite`, tersedia pada Free Tier Google AI Studio).
+
+## 7. Struktur Folder
+
+```text
+model/sentra_kas_model_a/
+├── CAPSTONE_PROJECT_ASAH_2026_REVISI_V1.ipynb  # eksperimen, pelatihan, evaluasi, inferensi
+├── sentra_features.py                          # fitur, prediksi, & alokasi harian deterministik
+├── genai_insight.py                            # fitur GenAI (Gemini) + fallback template
+├── main.py                                     # FastAPI (/v1/forecast, /predict/model_a, /insight/model_a)
+├── test_api.py                                 # pengujian unit & kontrak API (pytest)
+├── requirements.txt
+├── Dockerfile
+├── .dockerignore
+├── deployed_models_a/model_a_bundle.pkl
+├── hasil_perbandingan_model.csv
+├── hasil_perbandingan_model.md
+└── README.md
+```
+
+## 8. Sumber dan Atribusi
+
+| Item | Jenis | Dipakai untuk | Sumber |
+|---|---|---|---|
+| Paket data `sentra-kas_paket_model_v1` | Dataset | Pelatihan & evaluasi | Tim Data Science Sentra-Kas |
+| `evaluate.py`, `backtest_spec.json` | Skrip evaluasi | Metrik resmi & backtest | Tim Data Science Sentra-Kas |
+| Google Gemini API | API proprietary | Fitur GenAI | https://ai.google.dev/ |
+| LightGBM | Library | Model final & baseline | https://github.com/microsoft/LightGBM |
+| XGBoost | Library | Model pembanding | https://github.com/dmlc/xgboost |
+| CatBoost | Library | Model pembanding | https://github.com/catboost/catboost |
+| scikit-learn | Library | Poisson regressor, metrik | https://scikit-learn.org/ |
+| pandas, NumPy | Library | Pengolahan data | https://pandas.pydata.org/ , https://numpy.org/ |
+| matplotlib, seaborn | Library | Visualisasi | https://matplotlib.org/ , https://seaborn.pydata.org/ |
+| FastAPI, Uvicorn, Pydantic | Library | REST API | https://fastapi.tiangolo.com/ , https://www.uvicorn.org/ , https://docs.pydantic.dev/ |
+| joblib, requests, nest_asyncio, tabulate | Library | Serialisasi, HTTP, server di notebook, tabel | PyPI |
+| Google Colab | Platform | Pelatihan | https://colab.research.google.com/ |

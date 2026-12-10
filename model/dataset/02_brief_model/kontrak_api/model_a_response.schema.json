@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Sentra-Kas Model A - response POST /v1/forecast",
+  "$comment": "Aturan yang tidak bisa diekspresikan JSON Schema: lower <= point <= upper; sum(daily.point) ~= total.point (toleransi 0,05); daily berisi tepat horizon_days tanggal berurutan setelah as_of_date; upper <= 3 x total 7-harian tertinggi dalam history (selebihnya dipotong + warnings berisi CLIPPED).",
+  "type": "object",
+  "required": ["request_id", "model_tag", "as_of_date", "horizon_days", "interval_level", "generated_at", "predictions", "errors"],
+  "additionalProperties": false,
+  "$defs": {
+    "band": {
+      "type": "object",
+      "required": ["point", "lower", "upper"],
+      "additionalProperties": false,
+      "properties": {
+        "point": { "type": "number", "minimum": 0 },
+        "lower": { "type": "number", "minimum": 0 },
+        "upper": { "type": "number", "minimum": 0 }
+      }
+    }
+  },
+  "properties": {
+    "request_id": { "type": "string" },
+    "model_tag": { "type": "string", "maxLength": 50, "description": "Masuk ke sales_predictions.model_tag (VARCHAR 50)" },
+    "as_of_date": { "type": "string", "format": "date" },
+    "horizon_days": { "enum": [7, 14] },
+    "interval_level": { "const": 0.8 },
+    "generated_at": { "type": "string", "format": "date-time" },
+    "predictions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["product_id", "method", "total", "daily", "warnings"],
+        "additionalProperties": false,
+        "properties": {
+          "product_id": { "type": "string", "format": "uuid" },
+          "method": { "enum": ["model", "ma7_fallback"] },
+          "total": { "$ref": "#/$defs/band" },
+          "daily": {
+            "type": "array",
+            "minItems": 7,
+            "maxItems": 14,
+            "items": {
+              "type": "object",
+              "required": ["date", "point", "lower", "upper"],
+              "additionalProperties": false,
+              "properties": {
+                "date": { "type": "string", "format": "date" },
+                "point": { "type": "number", "minimum": 0 },
+                "lower": { "type": "number", "minimum": 0 },
+                "upper": { "type": "number", "minimum": 0 }
+              }
+            }
+          },
+          "warnings": { "type": "array", "uniqueItems": true, "items": { "enum": ["INSUFFICIENT_HISTORY", "CLIPPED"] } }
+        }
+      }
+    },
+    "errors": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["product_id", "code"],
+        "properties": {
+          "product_id": { "type": "string" },
+          "code": { "enum": ["INVALID_HISTORY", "INTERNAL_ERROR"] },
+          "message": { "type": "string" }
+        }
+      }
+    }
+  }
+}
