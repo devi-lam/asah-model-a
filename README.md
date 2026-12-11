@@ -1,5 +1,11 @@
 # Sentra-Kas — Model A: Prediksi Permintaan Produk 7 Hari ke Depan
 
+> [!WARNING]
+> **Baca dulu sebelum mengubah folder ini atau melakukan push ke `main`.**
+> - Repo ini **hanya untuk deploy**. Sumber kebenaran kode, notebook, dataset dan kontrak API adalah folder `model/sentra_kas_model_a/` di repo `sentra-kas`. Ubah kode di sana dulu (beserta testnya), lalu salin file service ke repo ini. Jangan mengubah repo ini sendirian, supaya kedua salinan tidak berbeda.
+> - Ubah `main.py`, `genai_insight.py`, `sentra_features.py`, `requirements.txt` dan `Dockerfile` **langsung di file-nya**, lalu jalankan `pytest test_api.py`. Jangan pernah membuatnya ulang dari notebook: pada 10 Des 2026, cara itu menghapus autentikasi API tanpa ada yang sadar.
+> - Jangan commit `.venv/`, `.env`, dataset, notebook atau file zip (sudah diatur di `.gitignore`). Kunci API hanya disimpan sebagai Secret di Hugging Face Space.
+
 ## 1. Permasalahan yang Diselesaikan
 
 Pemilik toko/UMKM yang memakai Sentra-Kas mencatat penjualan harian per produk, tetapi keputusan **berapa stok yang harus disiapkan minggu depan** biasanya diambil dengan perkiraan kasar. Akibatnya terjadi dua masalah:
@@ -38,7 +44,7 @@ Dilakukan identik saat pelatihan dan inferensi (satu modul `sentra_features.py`,
 4. **Normalisasi skala**: fitur volume dibagi `s = qty_28d/4 + 1`; model memprediksi `y/s` dengan loss Poisson lalu dikembalikan ke unit.
 5. **Data langka**: produk baru atau jarang terjual (`fallback_ma7`) memakai MA7 dan rentang resmi brief.
 6. **Kalibrasi bias** per kelompok (out-of-sample) dan penjaga terhadap MA7.
-7. **Validasi input API**: history 1–90 angka ≥ 0 tanpa null/NaN, format tanggal valid.
+7. **Validasi input API**: history 1–90 angka 0–9.999.999 (selaras `MAX_LINE_QUANTITY` aplikasi) tanpa null/NaN, format tanggal valid, panjang teks dibatasi (`request_id`/`product_id` ≤ 64, `product_name`/`store_name` ≤ 120 karakter).
 
 ## 4. Model dan Perbandingan
 
@@ -82,7 +88,7 @@ Model yang dibandingkan:
 ## 5. REST API (serving untuk Back-end)
 
 Dibangun dengan **FastAPI**. Dokumentasi interaktif tersedia di `/docs`.
-Kontrak JSON Schema resmi: [`data/handoff/02_brief_model/kontrak_api/`](../../data/handoff/02_brief_model/kontrak_api/).
+Kontrak JSON Schema resmi: [`kontrak_api/`](kontrak_api/) (salinan dari `data/handoff/02_brief_model/kontrak_api/` di repo `sentra-kas`).
 
 | Method | Path | Auth | Fungsi |
 |---|---|---|---|
@@ -115,7 +121,7 @@ Kontrak JSON Schema resmi: [`data/handoff/02_brief_model/kontrak_api/`](../../da
 }
 ```
 
-- `history`: 1–90 angka qty harian, urut kronologis, berakhir di `as_of_date` (angka ≥ 0, tanpa null).
+- `history`: 1–90 angka qty harian, urut kronologis, berakhir di `as_of_date` (angka 0–9.999.999, tanpa null).
 - `product_name` (opsional): hanya dipakai untuk teks rekomendasi.
 - `/insight/model_a` menerima field tambahan opsional `store_name`.
 
@@ -144,14 +150,13 @@ Kontrak JSON Schema resmi: [`data/handoff/02_brief_model/kontrak_api/`](../../da
 
 Respons `/insight/model_a` menambahkan `insight` (teks), `insight_source` (`llm` atau `template`), `insight_model`, dan `insight_note`.
 
-**Kode error**: `401` (`X-API-Key` salah/hilang saat `MODEL_A_API_KEY` aktif), `422` (input tidak valid), `503` (model belum termuat). Produk dengan history tidak valid dilaporkan di array `errors` dalam format kontrak `{"product_id": "...", "code": "INVALID_HISTORY", "message": "..."}` tanpa menggagalkan seluruh request.
+**Kode error**: `401` (`X-API-Key` salah/hilang saat `MODEL_A_API_KEY` aktif), `422` (input tidak valid; detail error tidak memantulkan nilai input), `503` (model belum termuat). Produk dengan history tidak valid dilaporkan di array `errors` dalam format kontrak `{"product_id": "...", "code": "INVALID_HISTORY", "message": "..."}` tanpa menggagalkan seluruh request.
 
 **Integrasi Back-end**: Back-end (Supabase Edge Function) memanggil endpoint ini *server-to-server* dengan header `X-API-Key`, bukan langsung dari browser tablet.
 
 ### Menjalankan secara lokal
 
 ```bash
-cd model/sentra_kas_model_a
 pip install -r requirements.txt
 export MODEL_A_API_KEY=$(openssl rand -hex 24)  # opsional saat dev lokal, WAJIB di produksi
 export GEMINI_API_KEY=""                        # opsional; kosong -> fallback ringkasan template
@@ -189,12 +194,12 @@ Kode: `genai_insight.py`; endpoint: `POST /insight/model_a`. Model dapat diganti
 ## 7. Struktur Folder
 
 ```text
-model/sentra_kas_model_a/
-├── CAPSTONE_PROJECT_ASAH_2026_REVISI_V1.ipynb  # eksperimen, pelatihan, evaluasi, inferensi
+asah-model-a/          # notebook, dataset & prediksi evaluasi ada di repo sentra-kas
 ├── sentra_features.py                          # fitur, prediksi, & alokasi harian deterministik
 ├── genai_insight.py                            # fitur GenAI (Gemini) + fallback template
 ├── main.py                                     # FastAPI (/v1/forecast, /predict/model_a, /insight/model_a)
 ├── test_api.py                                 # pengujian unit & kontrak API (pytest)
+├── kontrak_api/                                # JSON Schema & contoh request/response
 ├── requirements.txt
 ├── Dockerfile
 ├── .dockerignore
