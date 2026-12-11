@@ -19,9 +19,15 @@ import main as api_main  # noqa: E402
 import sentra_features as sf  # noqa: E402
 
 
+# Repo deploy menyimpan salinan kontrak di ./kontrak_api; monorepo sentra-kas di data/handoff/.
+_LOCAL_CONTRACT = MODEL_DIR / "kontrak_api"
+CONTRACT_DIR = (
+    _LOCAL_CONTRACT
+    if _LOCAL_CONTRACT.is_dir()
+    else REPO_DIR / "data" / "handoff" / "02_brief_model" / "kontrak_api"
+)
 RESPONSE_SCHEMA = json.loads(
-    (REPO_DIR / "data" / "handoff" / "02_brief_model" / "kontrak_api" / "model_a_response.schema.json")
-    .read_text(encoding="utf-8")
+    (CONTRACT_DIR / "model_a_response.schema.json").read_text(encoding="utf-8")
 )
 
 
@@ -178,3 +184,55 @@ def test_genai_uses_gemini_35_flash_lite_without_temperature_and_skips_thought(m
     assert "temperature" not in captured["json"]["generationConfig"]
     assert out["insight"] == "Prioritaskan stok Pakan Kucing minggu depan."
 
+
+
+@pytest.mark.parametrize("value", [1e308, sf.MAX_DAILY_QTY + 1])
+def test_extreme_history_value_is_item_error_not_500(client, value):
+    payload = {
+        "request_id": "req-extreme-001",
+        "as_of_date": "2026-10-05",
+        "horizon_days": 7,
+        "series": [
+            {"product_id": "11111111-1111-4111-8111-111111111111", "history": [value] * 30},
+            {"product_id": "22222222-2222-4222-8222-222222222222", "history": [1, 2, 3]},
+        ],
+    }
+    resp = client.post("/v1/forecast", json=payload)
+    assert resp.status_code == 200
+    body = resp.json()
+    jsonschema.validate(body, RESPONSE_SCHEMA)
+    assert [e["product_id"] for e in body["errors"]] == ["11111111-1111-4111-8111-111111111111"]
+    assert body["errors"][0]["code"] == "INVALID_HISTORY"
+    assert len(body["predictions"]) == 1
+
+
+def test_history_value_at_cap_is_accepted(client):
+    payload = {
+        "request_id": "req-cap-001",
+        "as_of_date": "2026-10-05",
+        "horizon_days": 7,
+        "series": [{"product_id": "11111111-1111-4111-8111-111111111111", "history": [sf.MAX_DAILY_QTY] * 90}],
+    }
+    resp = client.post("/v1/forecast", json=payload)
+    assert resp.status_code == 200
+    assert resp.json()["errors"] == []
+
+
+@pytest.mark.parametrize("path,patch", [
+    ("/v1/forecast", {"request_id": "r" * 65}),
+    ("/v1/forecast", {"series": [{"product_id": "p" * 65, "history": [1]}]}),
+    ("/v1/forecast", {"series": [{"product_id": "a", "history": [1], "category": "c" * 33}]}),
+    ("/insight/model_a", {"store_name": "s" * 121}),
+    ("/insight/model_a", {"series": [{"product_id": "a", "product_name": "n" * 121, "history": [1]}]}),
+])
+def test_oversized_text_fields_are_rejected(client, path, patch):
+    payload = {
+        "request_id": "req-len-001",
+        "as_of_date": "2026-10-05",
+        "horizon_days": 7,
+        "series": [{"product_id": "11111111-1111-4111-8111-111111111111", "history": [1]}],
+        **patch,
+    }
+    resp = client.post(path, json=payload)
+    assert resp.status_code == 422
+    assert len(resp.content) < 1000, "422 tidak boleh memantulkan input"
